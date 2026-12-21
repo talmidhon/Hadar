@@ -1,13 +1,20 @@
 {
-  "latest_version": "0.1.0",
-  "download_url": "https://github.com/talmidhon/Hadar/releases/download/v0.1.0/Hadar.exe",
-  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-  "message": "",
-  "title": "",
-  "whats_new": "",
-  "button_text": "",
-  "button_url": "",
-  "is_critical": false,
-  "rules": [],
-  "history": []
+    "latest_version":  "0.1.0",
+    "download_url":  "https://github.com/talmidhon/Hadar/releases/download/v0.1.0/Hadar.exe",
+    "sha256":  "F9A4142F18D937C5024B19A96E77013E8064C1D1457C75D79AF939DB0DD1D603",
+    "message":  "",
+    "title":  "",
+    "whats_new":  "גרסה ראשונה: תיקונים יהודיים ל-VLC.",
+    "button_text":  "",
+    "button_url":  "",
+    "is_critical":  false,
+    "rules":  [
+
+              ],
+    "history":  [
+                    {
+                        "version":  "0.1.0",
+                        "text":  "גרסה ראשונה: תיקונים יהודיים ל-VLC."
+                    }
+                ]
 }
