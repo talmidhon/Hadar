@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 
@@ -27,11 +28,15 @@ public sealed class FixEngine
     private readonly string _dataDirectory;
     private readonly Func<string, string> _expand;
     private readonly Func<string, bool> _isRunning;
+    private readonly IReadOnlyList<ShortcutFolder> _shortcutFolders;
+    /// <summary>Shortcuts already read. Opening each one is slow (the antivirus scans it), so an unchanged file is not read again.</summary>
+    private readonly ConcurrentDictionary<string, (DateTime Written, long Length, ShortcutFile? File)> _knownShortcuts = new(StringComparer.OrdinalIgnoreCase);
 
-    public FixEngine(string dataDirectory, Func<string, string>? expand = null, Func<string, bool>? isRunning = null)
+    public FixEngine(string dataDirectory, Func<string, string>? expand = null, Func<string, bool>? isRunning = null, IReadOnlyList<ShortcutFolder>? shortcutFolders = null)
     {
         _dataDirectory = dataDirectory;
         _expand = expand ?? Environment.ExpandEnvironmentVariables;
+        _shortcutFolders = shortcutFolders ?? ShortcutFolder.Default;
         _isRunning = isRunning ?? (name => Process.GetProcessesByName(name).Length > 0);
     }
 
@@ -42,15 +47,30 @@ public sealed class FixEngine
 
     /// <summary>A fix with no detection paths is always offered.</summary>
     public bool IsInstalled(Fix fix) =>
-        fix.Detect.Length == 0 || fix.Detect.Any(path => { var full = _expand(path); return File.Exists(full) || Directory.Exists(full); });
+        fix.Detect.Length == 0 || fix.Detect.SelectMany(Find).Any();
 
     /// <summary>The program is offered when one of its paths exists.</summary>
     public bool IsInstalled(AppInfo app) =>
-        app.Detect.Length == 0 || app.Detect.Any(path => { var full = _expand(path); return File.Exists(full) || Directory.Exists(full); });
+        app.Detect.Length == 0 || app.Detect.SelectMany(Find).Any();
 
     /// <summary>The program's own executable, used only to read its icon. Null when not found.</summary>
     public string? FindExecutable(AppInfo app) =>
-        app.Detect.Select(_expand).FirstOrDefault(path => path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(path));
+        app.Detect.SelectMany(Find).FirstOrDefault(path => path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(path));
+
+    /// <summary>The existing files or folders for a path. One folder in it may hold a * (a version in its name); the newest name comes first.</summary>
+    private IEnumerable<string> Find(string path)
+    {
+        var full = _expand(path);
+        var star = full.IndexOf('*');
+        if (star < 0) return File.Exists(full) || Directory.Exists(full) ? [full] : [];
+        var start = full.LastIndexOf('\\', star);
+        var end = full.IndexOf('\\', star);
+        if (start < 0 || end < 0 || !Directory.Exists(full[..start])) return [];
+        return Directory.GetDirectories(full[..start], full[(start + 1)..end])
+            .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase)
+            .Select(d => d + full[end..])
+            .Where(p => File.Exists(p) || Directory.Exists(p));
+    }
 
     public IReadOnlyList<string> RunningApps(Fix fix) => fix.CloseApps.Where(_isRunning).ToList();
 
@@ -58,6 +78,12 @@ public sealed class FixEngine
     {
         foreach (var action in fix.Actions)
         {
+            if (action.Type == Fix.ShortcutType)
+            {
+                var shortcuts = Shortcuts(action).ToList();
+                if (shortcuts.Count == 0 || shortcuts.Any(s => !s.File.Has(action.Argument))) return FixState.Off;
+                continue;
+            }
             var path = _expand(action.File);
             if (!File.Exists(path)) return FixState.Off;
             var text = ConfigText.Parse(File.ReadAllBytes(path));
@@ -69,8 +95,9 @@ public sealed class FixEngine
     public void Apply(Fix fix)
     {
         EnsureClosed(fix);
+        SetShortcuts(fix, on: true, sharedOnly: false);
         var entries = new List<BackupEntry>();
-        foreach (var action in fix.Actions)
+        foreach (var action in fix.Actions.Where(a => a.Type == Fix.ConfigType))
         {
             var path = _expand(action.File);
             var existed = File.Exists(path);
@@ -92,6 +119,8 @@ public sealed class FixEngine
     public void Undo(Fix fix)
     {
         EnsureClosed(fix);
+        SetShortcuts(fix, on: false, sharedOnly: false);
+        if (fix.Actions.All(a => a.Type != Fix.ConfigType)) return;
         var state = LoadState();
         if (state.Remove(fix.Id, out var entries) && entries.Count > 0)
         {
@@ -107,7 +136,7 @@ public sealed class FixEngine
         else
         {
             // Applied outside this app: go back to the program's own default.
-            foreach (var action in fix.Actions.Where(a => a.Default.Length > 0))
+            foreach (var action in fix.Actions.Where(a => a.Type == Fix.ConfigType && a.Default.Length > 0))
             {
                 var path = _expand(action.File);
                 if (!File.Exists(path)) continue;
@@ -118,6 +147,51 @@ public sealed class FixEngine
             }
         }
         SaveState(state);
+    }
+
+    /// <summary>True when shortcuts of all users have to change, which Windows allows only to an administrator.</summary>
+    public bool NeedsAdministrator(Fix fix, bool on) =>
+        fix.Actions.Where(a => a.Type == Fix.ShortcutType).Any(a => Shortcuts(a).Any(s => s.Shared && s.File.Has(a.Argument) != on));
+
+    /// <summary>
+    /// Changes the shortcuts of the fix. The administrator copy handles only the shared ones: it may run as another user.
+    /// Nothing is backed up, because removing the switch gives back the very same file.
+    /// </summary>
+    public void SetShortcuts(Fix fix, bool on, bool sharedOnly)
+    {
+        foreach (var action in fix.Actions.Where(a => a.Type == Fix.ShortcutType))
+        {
+            var shortcuts = Shortcuts(action).Where(s => s.Shared || !sharedOnly).ToList();
+            if (on && shortcuts.Count == 0) throw new NoShortcutException();
+            foreach (var shortcut in shortcuts.Where(s => s.File.Has(action.Argument) != on))
+                WriteAtomic(shortcut.Path, on ? shortcut.File.With(action.Argument) : shortcut.File.Without(action.Argument));
+        }
+    }
+
+    private IEnumerable<(string Path, bool Shared, ShortcutFile File)> Shortcuts(FixAction action)
+    {
+        foreach (var folder in _shortcutFolders)
+        {
+            var root = _expand(folder.Path);
+            if (root.Length == 0 || !Directory.Exists(root)) continue;
+            var options = new EnumerationOptions { RecurseSubdirectories = folder.Recursive, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+            foreach (var info in new DirectoryInfo(root).EnumerateFiles("*.lnk", options))
+            {
+                var path = info.FullName;
+                ShortcutFile? file;
+                try
+                {
+                    if (_knownShortcuts.TryGetValue(path, out var known) && known.Written == info.LastWriteTimeUtc && known.Length == info.Length) file = known.File;
+                    else
+                    {
+                        file = ShortcutFile.Parse(File.ReadAllBytes(path));
+                        _knownShortcuts[path] = (info.LastWriteTimeUtc, info.Length, file);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+                if (file is not null && file.TargetName.Equals(action.Target, StringComparison.OrdinalIgnoreCase)) yield return (path, folder.Shared, file);
+            }
+        }
     }
 
     private void EnsureClosed(Fix fix)

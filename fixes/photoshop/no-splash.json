@@ -1,0 +1,12 @@
+{
+  "id": "photoshop.no-splash",
+  "app": "photoshop",
+  "title": "בלי תמונת פתיחה",
+  "description": "תמונת הפתיחה לא תוצג כשפותחים את Photoshop מקיצור הדרך",
+  "warning": "יש טענה שזה גורם לבעיות בדגימת צבע. אם נתקלת בבעיה, כבה את התיקון ופתח מחדש את Photoshop.",
+  "author": "talmidhon",
+  "detect": [ "%ProgramFiles%\\Adobe\\Adobe Photoshop*\\Photoshop.exe", "%ProgramFiles(x86)%\\Adobe\\Adobe Photoshop*\\Photoshop.exe" ],
+  "actions": [
+    { "type": "shortcut", "target": "Photoshop.exe", "argument": "-NoSplash" }
+  ]
+}

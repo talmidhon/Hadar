@@ -14,6 +14,12 @@ public static class Program
             Environment.ExitCode = global::Hadar.Core.PortableAppUpdate.ApplyAsync(args).GetAwaiter().GetResult();
             return;
         }
+        // The administrator copy that changes the shortcuts shared by all users, then ends.
+        if (args.FirstOrDefault() == Administrator.Command)
+        {
+            Environment.ExitCode = Administrator.Run(args);
+            return;
+        }
         using var instance = new Mutex(true, "Local\\Hadar.App", out var ownsInstance);
         if (!ownsInstance) return;
         WinRT.ComWrappersSupport.InitializeComWrappers();

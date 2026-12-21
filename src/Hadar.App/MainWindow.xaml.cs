@@ -17,6 +17,9 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<string, List<Fix>> _fixes = [];
     private Tile? _current;
     private bool _busy;
+    private int _refresh;
+    /// <summary>What was last read from the computer. Reading can take seconds, so it never happens on the window's thread.</summary>
+    private Dictionary<string, FixState> _states = [];
 
     public MainWindow()
     {
@@ -152,7 +155,8 @@ public sealed partial class MainWindow : Window
         {
             if (Rows.Children.Count > 0) Rows.Children.Add(new MenuFlyoutSeparator());
             var row = new FixRow(fix);
-            row.Toggle.IsOn = _engine.GetState(fix) == FixState.On;
+            row.Toggle.IsOn = _states.GetValueOrDefault(fix.Id) == FixState.On;
+            row.Toggle.IsEnabled = _states.ContainsKey(fix.Id);
             row.Toggle.Toggled += async (_, _) =>
             {
                 if (row.Suppress) return;
@@ -176,8 +180,9 @@ public sealed partial class MainWindow : Window
 
     private async Task ChangeAsync(FixRow row, bool turnOn)
     {
-        if (_busy) { Revert(row); return; }
+        if (_busy) { await RevertAsync(row); return; }
         _busy = true;
+        _refresh++; // Drops a reading that started before this change.
         row.Busy = true;
         ProblemBar.IsOpen = false;
         var fix = row.Fix;
@@ -188,28 +193,44 @@ public sealed partial class MainWindow : Window
             {
                 if (!await Confirm($"{name} פתוח", $"כדי לשנות את ההגדרה צריך לסגור את {name}. לסגור אותו עכשיו?", "סגור והמשך"))
                 {
-                    Revert(row);
+                    await RevertAsync(row);
                     return;
                 }
                 if (!await AppCloser.CloseAsync(fix.CloseApps, TimeSpan.FromSeconds(8)))
                 {
                     ShowProblem($"לא הצלחתי לסגור את {name}. סגור אותו ידנית ונסה שוב.");
-                    Revert(row);
+                    await RevertAsync(row);
+                    return;
+                }
+            }
+            if (!Environment.IsPrivilegedProcess && await Task.Run(() => _engine.NeedsAdministrator(fix, turnOn)))
+            {
+                var allowed = await Administrator.StartAsync(fix, turnOn);
+                if (allowed is null) { await RevertAsync(row); return; } // The user said no to Windows.
+                if (allowed is false)
+                {
+                    ShowProblem($"לא הצלחתי לשנות את קיצור הדרך של {name}. נסה שוב.");
+                    await RevertAsync(row);
                     return;
                 }
             }
             await Task.Run(() => { if (turnOn) _engine.Apply(fix); else _engine.Undo(fix); });
-            Revert(row); // Shows what is really in the file now.
+            await RevertAsync(row); // Shows what is really in the file now.
         }
         catch (AppRunningException)
         {
             ShowProblem($"{name} נפתח שוב. סגור אותו ונסה שוב.");
-            Revert(row);
+            await RevertAsync(row);
+        }
+        catch (NoShortcutException)
+        {
+            ShowProblem($"לא נמצא קיצור דרך של {name}. צור קיצור דרך בשולחן העבודה ונסה שוב.");
+            await RevertAsync(row);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            ShowProblem("לא הצלחתי לשמור את השינוי בקובץ ההגדרות. " + ex.Message);
-            Revert(row);
+            ShowProblem("לא הצלחתי לשמור את השינוי. " + ex.Message);
+            await RevertAsync(row);
         }
         finally
         {
@@ -219,16 +240,42 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Sets the switch to what the settings file says, without triggering a change.</summary>
-    private void Revert(FixRow row) => row.Show(_engine.GetState(row.Fix) == FixState.On);
+    private async Task RevertAsync(FixRow row)
+    {
+        var state = await Task.Run(() => ReadState(row.Fix));
+        _states[row.Fix.Id] = state;
+        row.Show(state == FixState.On);
+    }
 
-    private void RefreshStates()
+    private FixState ReadState(Fix fix)
+    {
+        try { return _engine.GetState(fix); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return FixState.Off; }
+    }
+
+    private async void RefreshStates()
     {
         if (_busy) return;
-        foreach (var row in _rows) Revert(row);
+        var turn = ++_refresh;
+        var fixes = _tiles.Where(t => t.Installed).SelectMany(t => _fixes[t.App.Id]).ToList();
+        var states = await Task.Run(() => fixes.ToDictionary(f => f.Id, ReadState));
+        // A change by the user, or a newer refresh, knows better than this one.
+        if (_busy || turn != _refresh) return;
+        _states = states;
+        foreach (var row in _rows)
+        {
+            row.Show(states.GetValueOrDefault(row.Fix.Id) == FixState.On);
+            row.Toggle.IsEnabled = true;
+        }
+        ShowCounts();
+    }
+
+    private void ShowCounts()
+    {
         foreach (var tile in _tiles.Where(t => t.Installed))
         {
             var fixes = _fixes[tile.App.Id];
-            var on = fixes.Count(f => _engine.GetState(f) == FixState.On);
+            var on = fixes.Count(f => _states.GetValueOrDefault(f.Id) == FixState.On);
             tile.Caption.Text = $"{on} מתוך {fixes.Count} פעילים";
         }
     }
@@ -354,6 +401,14 @@ public sealed partial class MainWindow : Window
                 Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
                 Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
                 TextWrapping = TextWrapping.Wrap
+            });
+            if (fix.Warning.Length > 0) text.Children.Add(new TextBlock
+            {
+                Text = fix.Warning,
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                Foreground = (Brush)Application.Current.Resources["SystemFillColorCautionBrush"],
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 0)
             });
 
             var control = new Grid { MinWidth = 96, VerticalAlignment = VerticalAlignment.Center };

@@ -15,7 +15,9 @@ public class CatalogTests
             Assert.True(fix.IsSupported, fix.Id);
             Assert.NotEmpty(fix.App);
             Assert.NotEmpty(fix.Description);
-            Assert.All(fix.Actions, a => { Assert.NotEmpty(a.Value); Assert.NotEmpty(a.Default); });
+            Assert.NotNull(fix.Warning);
+            Assert.NotNull(fix.CloseApps);
+            Assert.All(fix.Actions.Where(a => a.Type == Fix.ConfigType), a => { Assert.NotEmpty(a.Value); Assert.NotEmpty(a.Default); });
         }
     }
 
