@@ -1,0 +1,12 @@
+{
+  "id": "vlc.no-update-notice",
+  "app": "vlc",
+  "title": "בלי הודעות עדכון",
+  "description": "VLC לא יציג הודעה על גרסה חדשה בהפעלה",
+  "author": "talmidhon",
+  "detect": [ "%ProgramFiles%\\VideoLAN\\VLC\\vlc.exe", "%ProgramFiles(x86)%\\VideoLAN\\VLC\\vlc.exe", "%APPDATA%\\vlc" ],
+  "closeApps": [ "vlc" ],
+  "actions": [
+    { "type": "config", "file": "%APPDATA%\\vlc\\vlcrc", "section": "qt", "key": "qt-updates-notif", "value": "0", "default": "1" }
+  ]
+}

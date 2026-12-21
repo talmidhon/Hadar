@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Hadar.Core</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The community catalog: one JSON file per fix, grouped by app. Embedded for the offline first version. -->
+    <EmbeddedResource Include="..\..\fixes\**\*.json" LogicalName="fixes/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

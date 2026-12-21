@@ -1,0 +1,12 @@
+{
+  "id": "vlc.icon-season",
+  "app": "vlc",
+  "title": "אייקון קבוע",
+  "description": "האייקון לא משתנה בימי חגם",
+  "author": "talmidhon",
+  "detect": [ "%ProgramFiles%\\VideoLAN\\VLC\\vlc.exe", "%ProgramFiles(x86)%\\VideoLAN\\VLC\\vlc.exe", "%APPDATA%\\vlc" ],
+  "closeApps": [ "vlc" ],
+  "actions": [
+    { "type": "config", "file": "%APPDATA%\\vlc\\vlcrc", "section": "qt", "key": "qt-icon-change", "value": "0", "default": "1" }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "id": "vlc",
+  "name": "VLC",
+  "description": "נגן מדיה",
+  "detect": [ "%ProgramFiles%\\VideoLAN\\VLC\\vlc.exe", "%ProgramFiles(x86)%\\VideoLAN\\VLC\\vlc.exe", "%APPDATA%\\vlc" ]
+}

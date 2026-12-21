@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/Hadar.Core/Hadar.Core.csproj" />
+  <Project Path="src/Hadar.App/Hadar.App.csproj" />
+  <Project Path="tests/Hadar.Tests/Hadar.Tests.csproj" />
+</Solution>
