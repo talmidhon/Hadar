@@ -103,6 +103,40 @@ public sealed class ShortcutTests : IDisposable
     }
 
     [Fact]
+    public void Program_in_an_unusual_folder_is_found_by_its_shortcut()
+    {
+        var exe = Path.Combine(_root, "Other place", "Photoshop.exe");
+        var app = new AppInfo { Detect = [@"%ROOT%\Adobe Photoshop*\Photoshop.exe", "Photoshop.exe"] };
+        File.WriteAllBytes(Path.Combine(_root, "user", "ps.lnk"), Link(exe));
+        Assert.Null(Engine().FindByShortcut(app)); // A shortcut left after the program was removed.
+        Directory.CreateDirectory(Path.GetDirectoryName(exe)!);
+        File.WriteAllText(exe, "");
+        Assert.Equal(exe, Engine().FindByShortcut(app));
+        Assert.Null(Engine().FindByShortcut(new AppInfo { Detect = [@"%ROOT%\x\Photoshop.exe"] }));
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void Shortcut_written_by_Windows_gives_its_full_path_and_keeps_its_bytes()
+    {
+        // A real shortcut, in a folder with a name in Hebrew: Windows itself chooses how to save the path.
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "כונן אחר")).FullName;
+        string exe = Path.Combine(folder, "Photoshop.exe"), path = Path.Combine(_root, "user", "real.lnk");
+        File.WriteAllText(exe, "");
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
+        var shortcut = shell.CreateShortcut(path);
+        shortcut.TargetPath = exe;
+        shortcut.Save();
+
+        var original = File.ReadAllBytes(path);
+        var link = ShortcutFile.Parse(original)!;
+        Assert.Equal("Photoshop.exe", link.TargetName);
+        // On a Windows without Hebrew the old form of the path cannot hold this name, but the Unicode form is saved beside it.
+        Assert.Equal(Path.GetFullPath(exe), Path.GetFullPath(link.TargetPath), ignoreCase: true);
+        Assert.Equal(original, ShortcutFile.Parse(link.With(Switch))!.Without(Switch));
+    }
+
+    [Fact]
     public void Without_a_shortcut_the_fix_says_so()
     {
         Assert.Throws<NoShortcutException>(() => Engine().Apply(SplashFix()));

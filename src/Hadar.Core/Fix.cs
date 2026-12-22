@@ -63,6 +63,6 @@ public sealed class AppInfo
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Description { get; set; } = "";
-    /// <summary>Paths (environment variables allowed). The first existing .exe also provides the icon, read from the user's own computer.</summary>
+    /// <summary>Paths (environment variables allowed), or a plain file name to find by its registration in Windows and by its shortcuts. The first existing .exe also provides the icon, read from the user's own computer.</summary>
     public string[] Detect { get; set; } = [];
 }

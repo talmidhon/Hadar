@@ -12,12 +12,17 @@ public sealed class ShortcutFile
     private const int HeaderSize = 0x4C, FlagsOffset = 0x14;
     private const uint HasIdList = 0x1, HasLinkInfo = 0x2, HasName = 0x4, HasRelativePath = 0x8, HasWorkingDir = 0x10, HasArguments = 0x20, IsUnicode = 0x80;
 
+    /// <summary>The language of this Windows: a Hebrew folder name is often saved this way and not in Unicode.</summary>
+    private static readonly Encoding SystemText = CodePagesEncodingProvider.Instance.GetEncoding(0) ?? Encoding.Latin1;
+
     private readonly byte[] _bytes;
     private readonly uint _flags;
     private readonly int _argumentsStart, _argumentsEnd;
 
     /// <summary>File name of the program the shortcut opens, or empty when it is not a file.</summary>
     public string TargetName { get; } = "";
+    /// <summary>Full path of that program, or empty when the shortcut does not hold it.</summary>
+    public string TargetPath { get; } = "";
     public string Arguments { get; } = "";
 
     private Encoding Text => (_flags & IsUnicode) != 0 ? Encoding.Unicode : Encoding.Latin1;
@@ -31,7 +36,8 @@ public sealed class ShortcutFile
         if ((_flags & HasLinkInfo) != 0)
         {
             var size = Int32(position);
-            TargetName = NameOf(LinkInfoPath(bytes.AsSpan(position, size)));
+            TargetPath = LinkInfoPath(bytes.AsSpan(position, size));
+            TargetName = NameOf(TargetPath);
             position += size;
         }
         if ((_flags & HasName) != 0) ReadString(ref position);
@@ -91,7 +97,10 @@ public sealed class ShortcutFile
     {
         const uint localPath = 0x1;
         if ((BinaryPrimitives.ReadUInt32LittleEndian(info[8..]) & localPath) == 0) return "";
-        // The path is split in two; only the file name at its end matters here.
+        // The path is split in two. A longer header adds the same path in Unicode, for names in Hebrew.
+        const int unicodeHeader = 0x24;
+        if (BinaryPrimitives.ReadInt32LittleEndian(info[4..]) >= unicodeHeader && BinaryPrimitives.ReadInt32LittleEndian(info[28..]) > 0)
+            return Wide(info, 28) + Wide(info, 32);
         return Ansi(info, 16) + Ansi(info, 24);
     }
 
@@ -99,7 +108,16 @@ public sealed class ShortcutFile
     {
         var text = info[BinaryPrimitives.ReadInt32LittleEndian(info[pointer..])..];
         var end = text.IndexOf((byte)0);
-        return Encoding.Latin1.GetString(end < 0 ? text : text[..end]);
+        return SystemText.GetString(end < 0 ? text : text[..end]);
+    }
+
+    private static string Wide(ReadOnlySpan<byte> info, int pointer)
+    {
+        var offset = BinaryPrimitives.ReadInt32LittleEndian(info[pointer..]);
+        if (offset == 0) return "";
+        var end = offset;
+        while (BinaryPrimitives.ReadUInt16LittleEndian(info[end..]) != 0) end += 2;
+        return Encoding.Unicode.GetString(info[offset..end]);
     }
 
     private static string NameOf(string path) => path[(path.LastIndexOfAny(['\\', '/']) + 1)..];

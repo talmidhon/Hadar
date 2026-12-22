@@ -2,5 +2,5 @@
   "id": "photoshop",
   "name": "Photoshop",
   "description": "עריכת תמונות",
-  "detect": [ "%ProgramFiles%\\Adobe\\Adobe Photoshop*\\Photoshop.exe", "%ProgramFiles(x86)%\\Adobe\\Adobe Photoshop*\\Photoshop.exe" ]
+  "detect": [ "%ProgramFiles%\\Adobe\\Adobe Photoshop*\\Photoshop.exe", "%ProgramFiles(x86)%\\Adobe\\Adobe Photoshop*\\Photoshop.exe", "Photoshop.exe" ]
 }

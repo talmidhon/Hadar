@@ -84,24 +84,41 @@ public sealed partial class MainWindow : Window
         var apps = FixCatalog.LoadApps().Where(a => _fixes.ContainsKey(a.Id))
             .Select(a => (App: a, Installed: !missing.Contains(a.Id) && _engine.IsInstalled(a)))
             .OrderByDescending(a => a.Installed);
-        foreach (var (app, installed) in apps)
-        {
-            var tile = new Tile(app, installed);
-            _tiles.Add(tile);
-            if (!installed) continue;
-            tile.Button.Click += (_, _) => OpenApp(tile);
-            _ = LoadIconAsync(tile);
-        }
+        foreach (var (app, installed) in apps) _tiles.Add(CreateTile(app, installed, installed ? _engine.FindExecutable(app) : null));
 
         Tiles.ItemsSource = _tiles.Select(t => t.Button).ToList();
         EmptyText.Visibility = _tiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         RefreshStates();
+        _ = FindMoreAsync(missing);
     }
 
-    private async Task LoadIconAsync(Tile tile)
+    private Tile CreateTile(AppInfo app, bool installed, string? executable)
+    {
+        var tile = new Tile(app, installed);
+        if (!installed) return tile;
+        tile.Button.Click += (_, _) => OpenApp(tile);
+        _ = LoadIconAsync(tile, executable);
+        return tile;
+    }
+
+    /// <summary>Looks again, by shortcuts, for programs that were not in their usual folder. Slow, so the window is already open.</summary>
+    private async Task FindMoreAsync(string[] missing)
+    {
+        foreach (var old in _tiles.Where(t => !t.Installed && !missing.Contains(t.App.Id)).ToList())
+        {
+            string? path;
+            try { path = await Task.Run(() => _engine.FindByShortcut(old.App)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+            if (path is null) continue;
+            _tiles[_tiles.IndexOf(old)] = CreateTile(old.App, true, path);
+            Tiles.ItemsSource = _tiles.Select(t => t.Button).ToList();
+            RefreshStates();
+        }
+    }
+
+    private async Task LoadIconAsync(Tile tile, string? path)
     {
         // The icon is read from the program installed on this computer; nothing of it ships with Hadar.
-        var path = _engine.FindExecutable(tile.App);
         if (path is null) return;
         try
         {

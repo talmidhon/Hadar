@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Win32;
 
 namespace Hadar.Core;
 
@@ -57,9 +58,30 @@ public sealed class FixEngine
     public string? FindExecutable(AppInfo app) =>
         app.Detect.SelectMany(Find).FirstOrDefault(path => path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(path));
 
-    /// <summary>The existing files or folders for a path. One folder in it may hold a * (a version in its name); the newest name comes first.</summary>
+    /// <summary>
+    /// For a program installed in an unusual folder: the program its shortcuts open. Slow, so it is a separate step.
+    /// Only for the detect entries that are a plain file name.
+    /// </summary>
+    public string? FindByShortcut(AppInfo app) =>
+        app.Detect.Where(IsFileName).SelectMany(name => Shortcuts(name)).Select(s => s.File.TargetPath).FirstOrDefault(File.Exists);
+
+    private static bool IsFileName(string entry) => entry.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && entry.IndexOfAny(['\\', '/', ':', '%']) < 0;
+
+    /// <summary>The path that the program's installer registered in Windows (App Paths).</summary>
+    private static IEnumerable<string> Registered(string name)
+    {
+        if (!OperatingSystem.IsWindows()) yield break;
+        foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
+        {
+            using var key = hive.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + name);
+            if (key?.GetValue(null) is string path && File.Exists(path = path.Trim('"'))) yield return path;
+        }
+    }
+
+    /// <summary>The existing files or folders for a path, or the registered program for a plain file name. One folder in it may hold a * (a version in its name); the newest name comes first.</summary>
     private IEnumerable<string> Find(string path)
     {
+        if (IsFileName(path)) return Registered(path);
         var full = _expand(path);
         var star = full.IndexOf('*');
         if (star < 0) return File.Exists(full) || Directory.Exists(full) ? [full] : [];
@@ -80,7 +102,7 @@ public sealed class FixEngine
         {
             if (action.Type == Fix.ShortcutType)
             {
-                var shortcuts = Shortcuts(action).ToList();
+                var shortcuts = Shortcuts(action.Target).ToList();
                 if (shortcuts.Count == 0 || shortcuts.Any(s => !s.File.Has(action.Argument))) return FixState.Off;
                 continue;
             }
@@ -151,7 +173,7 @@ public sealed class FixEngine
 
     /// <summary>True when shortcuts of all users have to change, which Windows allows only to an administrator.</summary>
     public bool NeedsAdministrator(Fix fix, bool on) =>
-        fix.Actions.Where(a => a.Type == Fix.ShortcutType).Any(a => Shortcuts(a).Any(s => s.Shared && s.File.Has(a.Argument) != on));
+        fix.Actions.Where(a => a.Type == Fix.ShortcutType).Any(a => Shortcuts(a.Target).Any(s => s.Shared && s.File.Has(a.Argument) != on));
 
     /// <summary>
     /// Changes the shortcuts of the fix. The administrator copy handles only the shared ones: it may run as another user.
@@ -161,14 +183,14 @@ public sealed class FixEngine
     {
         foreach (var action in fix.Actions.Where(a => a.Type == Fix.ShortcutType))
         {
-            var shortcuts = Shortcuts(action).Where(s => s.Shared || !sharedOnly).ToList();
+            var shortcuts = Shortcuts(action.Target).Where(s => s.Shared || !sharedOnly).ToList();
             if (on && shortcuts.Count == 0) throw new NoShortcutException();
             foreach (var shortcut in shortcuts.Where(s => s.File.Has(action.Argument) != on))
                 WriteAtomic(shortcut.Path, on ? shortcut.File.With(action.Argument) : shortcut.File.Without(action.Argument));
         }
     }
 
-    private IEnumerable<(string Path, bool Shared, ShortcutFile File)> Shortcuts(FixAction action)
+    private IEnumerable<(string Path, bool Shared, ShortcutFile File)> Shortcuts(string target)
     {
         foreach (var folder in _shortcutFolders)
         {
@@ -189,7 +211,7 @@ public sealed class FixEngine
                     }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
-                if (file is not null && file.TargetName.Equals(action.Target, StringComparison.OrdinalIgnoreCase)) yield return (path, folder.Shared, file);
+                if (file is not null && file.TargetName.Equals(target, StringComparison.OrdinalIgnoreCase)) yield return (path, folder.Shared, file);
             }
         }
     }
