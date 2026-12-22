@@ -29,7 +29,7 @@ Get-ChildItem -LiteralPath $app -Recurse -File | Sort-Object FullName | ForEach-
     $files[$name] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
 }
 $version = (Get-Item -LiteralPath (Join-Path $app 'Hadar.exe')).VersionInfo.ProductVersion.Split('+')[0]
-if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid application version.' }
+if ($version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Invalid application version.' }
 $manifest = [ordered]@{ Version = $version; Files = $files }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $app 'portable.manifest.json')
 Add-Type -AssemblyName System.IO.Compression.FileSystem

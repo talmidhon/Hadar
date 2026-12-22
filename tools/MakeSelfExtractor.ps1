@@ -24,8 +24,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Self-extractor build failed.' }
     # Wrap it, so that a double click extracts next to the file without asking where.
     $version = (Get-Content -LiteralPath (Join-Path $app 'portable.manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json).Version
+    # A test version has four numbers, a released one has three.
+    if ($version.Split('.').Count -eq 3) { $version += '.0' }
     $info = Join-Path $stage 'version.cs'
-    Set-Content -LiteralPath $info -Value "[assembly: System.Reflection.AssemblyVersion(`"$version.0`")]`n[assembly: System.Reflection.AssemblyFileVersion(`"$version.0`")]"
+    Set-Content -LiteralPath $info -Value "[assembly: System.Reflection.AssemblyVersion(`"$version`")]`n[assembly: System.Reflection.AssemblyFileVersion(`"$version`")]"
     $icon = [IO.Path]::GetFullPath((Join-Path $repo 'assets/icon/hadar.ico'))
 $iconArgs = @(if (Test-Path -LiteralPath $icon) { "/win32icon:$icon" })
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
