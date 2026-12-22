@@ -11,6 +11,7 @@ namespace Hadar.Core;
     WriteIndented = true)]
 [JsonSerializable(typeof(Fix))]
 [JsonSerializable(typeof(AppInfo))]
+[JsonSerializable(typeof(AppSettings))]
 [JsonSerializable(typeof(Dictionary<string, List<BackupEntry>>))]
 internal sealed partial class HadarJson : JsonSerializerContext;
 

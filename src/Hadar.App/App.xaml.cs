@@ -1,4 +1,3 @@
-using Hadar.Core;
 using Microsoft.UI.Xaml;
 
 namespace Hadar.App;
@@ -12,12 +11,8 @@ public partial class App : Application
         InitializeComponent();
         UnhandledException += (_, args) =>
         {
-            try
-            {
-                Directory.CreateDirectory(FixEngine.DefaultDataDirectory);
-                File.AppendAllText(Path.Combine(FixEngine.DefaultDataDirectory, "error.log"), $"{DateTime.Now:s} {args.Exception}\n");
-            }
-            catch { /* Do not mask the original unhandled exception. */ }
+            // Write never throws, so the original exception is not masked.
+            MainWindow.Log.Write("תקלה לא צפויה", args.Exception);
         };
     }
 

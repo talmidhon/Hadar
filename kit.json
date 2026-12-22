@@ -1,0 +1,15 @@
+{
+  "name": "Hadar",
+  "repository": "talmidhon/Hadar",
+  "file": "Hadar.exe",
+  "type": "portable",
+  "target": "src/Hadar.Core/Kit",
+  "ui": "src/Hadar.App/Kit",
+  "hebrewInCode": 1,
+  "replace": [
+    "tools/PublishFeed.ps1",
+    "tools/PublishBackup.ps1",
+    ".github/workflows/publish-version.yml",
+    ".github/workflows/mirror-gitlab.yml"
+  ]
+}

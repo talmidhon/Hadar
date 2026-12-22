@@ -7,4 +7,9 @@
     <!-- The community catalog: one JSON file per fix, grouped by app. Embedded for the offline first version. -->
     <EmbeddedResource Include="..\..\fixes\**\*.json" LogicalName="fixes/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
+  <ItemGroup>
+    <Using Include="Talmidhon.Kit" />
+    <Using Include="Talmidhon.Kit.Texts" Static="true" />
+  </ItemGroup>
+  <Import Project="Kit/Kit.props" />
 </Project>

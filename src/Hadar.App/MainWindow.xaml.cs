@@ -1,6 +1,5 @@
 using System.Numerics;
 using Hadar.Core;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -9,30 +8,25 @@ using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace Hadar.App;
 
-public sealed partial class MainWindow : Window
+public sealed partial class MainWindow : Window, IShellHost
 {
     private readonly FixEngine _engine = new(FixEngine.DefaultDataDirectory);
     private readonly List<Tile> _tiles = [];
     private readonly List<FixRow> _rows = [];
     private readonly Dictionary<string, List<Fix>> _fixes = [];
+    private readonly HashSet<string> _activeTrials = [];
     private Tile? _current;
     private bool _busy;
+    private int _refresh;
+    /// <summary>What was last read from the computer. Reading can take seconds, so it never happens on the window's thread.</summary>
+    private Dictionary<string, FixState> _states = [];
 
     public MainWindow()
     {
         InitializeComponent();
-        FooterVersion.Text = "גרסה " + (AppVersion.Revision > 0 ? AppVersion.ToString() : AppVersion.ToString(3));
-        RTLHelper.Apply(this, Root);
-        var icon = Path.Combine(AppContext.BaseDirectory, "app.ico");
-        if (File.Exists(icon)) AppWindow.SetIcon(icon);
-        AppWindow.Resize(new global::Windows.Graphics.SizeInt32(945, 540));
-        if (Environment.GetCommandLineArgs().Contains("--theme=dark")) Root.RequestedTheme = ElementTheme.Dark;
-        if (Environment.GetCommandLineArgs().Contains("--theme=light")) Root.RequestedTheme = ElementTheme.Light;
-        Viewport.RequestedTheme = Root.RequestedTheme;
-        Root.Loaded += Loaded;
-        // Keeps the footer at the bottom of the window.
-        Viewport.SizeChanged += (_, args) => Root.MinHeight = args.NewSize.Height;
-        Viewport.KeyDown += (_, args) =>
+        Shell.Attach(this, this, Say("footer.version", ("version", AppIdentity.DisplayVersion)));
+        Shell.Loaded += OnLoaded;
+        Shell.KeyDown += (_, args) =>
         {
             if (args.Key != global::Windows.System.VirtualKey.Escape || _current is null || _busy) return;
             args.Handled = true;
@@ -49,28 +43,23 @@ public sealed partial class MainWindow : Window
         if (_tiles.FirstOrDefault(t => t.App.Id == direct) is { } tile) OpenApp(tile, animate: false);
     }
 
-    private void Loaded(object sender, RoutedEventArgs args)
+    private async void OnLoaded(object sender, RoutedEventArgs args)
     {
-        Root.Loaded -= Loaded;
-        var scale = Root.XamlRoot.RasterizationScale;
-        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        AppWindow.Resize(new global::Windows.Graphics.SizeInt32(Math.Min((int)(945 * scale), area.Width - 24), Math.Min((int)(540 * scale), area.Height - 24)));
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
-        {
-            // Never small enough to cut the content.
-            presenter.PreferredMinimumWidth = Math.Min((int)(700 * scale), area.Width - 24);
-            presenter.PreferredMinimumHeight = Math.Min((int)(500 * scale), area.Height - 24);
-        }
-        Viewport.Focus(FocusState.Programmatic); // No focus frame on a control before the user acts.
-        _ = StartUpdatesAsync();
+        Shell.Loaded -= OnLoaded;
+        if (PortableRoot is not null && await _replacement.OpenedAsync(Environment.GetCommandLineArgs(), PortableRoot, default)) Shell.ShowProblem(Say("kit.update.notCompleted"));
+        await Shell.CheckUpdateAsync();
     }
 
     // ---- Home: one block per program ----
 
     private void BuildHome()
     {
-        foreach (var fix in FixCatalog.LoadEmbedded()) 
+        _tiles.Clear();
+        _fixes.Clear();
+        var hidden = new List<Fix>();
+        foreach (var fix in FixCatalog.LoadEmbedded())
         {
+            if (fix.Testers && !_settings.Beta && !_activeTrials.Contains(fix.Id)) { hidden.Add(fix); continue; }
             if (!_fixes.TryGetValue(fix.App, out var list)) _fixes[fix.App] = list = [];
             list.Add(fix);
         }
@@ -81,24 +70,53 @@ public sealed partial class MainWindow : Window
         var apps = FixCatalog.LoadApps().Where(a => _fixes.ContainsKey(a.Id))
             .Select(a => (App: a, Installed: !missing.Contains(a.Id) && _engine.IsInstalled(a)))
             .OrderByDescending(a => a.Installed);
-        foreach (var (app, installed) in apps)
-        {
-            var tile = new Tile(app, installed);
-            _tiles.Add(tile);
-            if (!installed) continue;
-            tile.Button.Click += (_, _) => OpenApp(tile);
-            _ = LoadIconAsync(tile);
-        }
+        foreach (var (app, installed) in apps) _tiles.Add(CreateTile(app, installed, installed ? _engine.FindExecutable(app) : null));
 
         Tiles.ItemsSource = _tiles.Select(t => t.Button).ToList();
         EmptyText.Visibility = _tiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         RefreshStates();
+        _ = FindMoreAsync(missing);
+        _ = FindActiveTrialsAsync(hidden);
     }
 
-    private async Task LoadIconAsync(Tile tile)
+    /// <summary>A fix for testers that is already on stays visible after leaving the trial versions, so it can be turned off.</summary>
+    private async Task FindActiveTrialsAsync(List<Fix> hidden)
+    {
+        if (hidden.Count == 0) return;
+        var active = await Task.Run(() => hidden.Where(f => ReadState(f) == FixState.On).Select(f => f.Id).ToList());
+        // Only on the home screen: a page that is already open is not replaced under the user's hand.
+        if (active.Count == 0 || _busy || _current is not null) return;
+        _activeTrials.UnionWith(active);
+        BuildHome();
+    }
+
+    private Tile CreateTile(AppInfo app, bool installed, string? executable)
+    {
+        var tile = new Tile(app, installed);
+        if (!installed) return tile;
+        tile.Button.Click += (_, _) => OpenApp(tile);
+        _ = LoadIconAsync(tile, executable);
+        return tile;
+    }
+
+    /// <summary>Looks again, by shortcuts, for programs that were not in their usual folder. Slow, so the window is already open.</summary>
+    private async Task FindMoreAsync(string[] missing)
+    {
+        foreach (var old in _tiles.Where(t => !t.Installed && !missing.Contains(t.App.Id)).ToList())
+        {
+            string? path;
+            try { path = await Task.Run(() => _engine.FindByShortcut(old.App)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+            if (path is null || !_tiles.Contains(old)) continue; // The home screen may have been rebuilt meanwhile.
+            _tiles[_tiles.IndexOf(old)] = CreateTile(old.App, true, path);
+            Tiles.ItemsSource = _tiles.Select(t => t.Button).ToList();
+            RefreshStates();
+        }
+    }
+
+    private async Task LoadIconAsync(Tile tile, string? path)
     {
         // The icon is read from the program installed on this computer; nothing of it ships with Hadar.
-        var path = _engine.FindExecutable(tile.App);
         if (path is null) return;
         try
         {
@@ -121,17 +139,16 @@ public sealed partial class MainWindow : Window
         _current = null;
         _rows.Clear();
         Rows.Children.Clear();
-        ProblemBar.IsOpen = false;
+        Shell.Problem.IsOpen = false;
         BackButton.Visibility = Visibility.Collapsed;
         HeaderIcon.Visibility = Visibility.Collapsed;
-        TitleText.Text = "הדר";
-        SubtitleText.Text = "תיקונים יהודיים לתוכנות נפוצות";
-        SubtitleText.Visibility = Visibility.Visible;
+        Shell.Title = Say("app.name");
+        Shell.Subtitle = Say("app.about");
         AppPanel.Visibility = Visibility.Collapsed;
         HomePanel.Visibility = Visibility.Visible;
         RefreshStates();
         Appear(HomePanel);
-        Viewport.Focus(FocusState.Programmatic);
+        Shell.FocusView();
     }
 
     // ---- A program: its fixes ----
@@ -139,11 +156,10 @@ public sealed partial class MainWindow : Window
     private void OpenApp(Tile tile, bool animate = true)
     {
         _current = tile;
-        ProblemBar.IsOpen = false;
+        Shell.Problem.IsOpen = false;
         BackButton.Visibility = Visibility.Visible;
-        TitleText.Text = tile.App.Name;
-        SubtitleText.Text = tile.App.Description;
-        SubtitleText.Visibility = tile.App.Description.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Shell.Title = tile.App.Name;
+        Shell.Subtitle = tile.App.Description;
         ShowHeaderIcon(tile);
 
         Rows.Children.Clear();
@@ -152,7 +168,8 @@ public sealed partial class MainWindow : Window
         {
             if (Rows.Children.Count > 0) Rows.Children.Add(new MenuFlyoutSeparator());
             var row = new FixRow(fix);
-            row.Toggle.IsOn = _engine.GetState(fix) == FixState.On;
+            row.Toggle.IsOn = _states.GetValueOrDefault(fix.Id) == FixState.On;
+            row.Toggle.IsEnabled = _states.ContainsKey(fix.Id);
             row.Toggle.Toggled += async (_, _) =>
             {
                 if (row.Suppress) return;
@@ -165,7 +182,7 @@ public sealed partial class MainWindow : Window
         HomePanel.Visibility = Visibility.Collapsed;
         AppPanel.Visibility = Visibility.Visible;
         if (animate) Appear(AppPanel);
-        Viewport.Focus(FocusState.Programmatic);
+        Shell.FocusView();
     }
 
     private void ShowHeaderIcon(Tile tile)
@@ -176,40 +193,59 @@ public sealed partial class MainWindow : Window
 
     private async Task ChangeAsync(FixRow row, bool turnOn)
     {
-        if (_busy) { Revert(row); return; }
+        if (_busy) { await RevertAsync(row); return; }
         _busy = true;
+        _refresh++; // Drops a reading that started before this change.
         row.Busy = true;
-        ProblemBar.IsOpen = false;
+        Shell.Problem.IsOpen = false;
         var fix = row.Fix;
         var name = _current?.App.Name ?? fix.App;
         try
         {
             if (_engine.RunningApps(fix).Count > 0)
             {
-                if (!await Confirm($"{name} פתוח", $"כדי לשנות את ההגדרה צריך לסגור את {name}. לסגור אותו עכשיו?", "סגור והמשך"))
+                if (!await Shell.ConfirmAsync(Say("running", ("name", name)), Say("running.detail", ("name", name)), Say("running.close")))
                 {
-                    Revert(row);
+                    await RevertAsync(row);
                     return;
                 }
                 if (!await AppCloser.CloseAsync(fix.CloseApps, TimeSpan.FromSeconds(8)))
                 {
-                    ShowProblem($"לא הצלחתי לסגור את {name}. סגור אותו ידנית ונסה שוב.");
-                    Revert(row);
+                    Shell.ShowProblem(Say("problem.close", ("name", name)));
+                    await RevertAsync(row);
+                    return;
+                }
+            }
+            if (!Environment.IsPrivilegedProcess && await Task.Run(() => _engine.NeedsAdministrator(fix, turnOn)))
+            {
+                var allowed = await Administrator.StartAsync(fix, turnOn);
+                if (allowed is null) { await RevertAsync(row); return; } // The user said no to Windows.
+                if (allowed is false)
+                {
+                    Shell.ShowProblem(Say("problem.shortcut", ("name", name)));
+                    await RevertAsync(row);
                     return;
                 }
             }
             await Task.Run(() => { if (turnOn) _engine.Apply(fix); else _engine.Undo(fix); });
-            Revert(row); // Shows what is really in the file now.
+            Log.Write($"{fix.Id}: {(turnOn ? "הופעל" : "כובה")}");
+            await RevertAsync(row); // Shows what is really in the file now.
         }
         catch (AppRunningException)
         {
-            ShowProblem($"{name} נפתח שוב. סגור אותו ונסה שוב.");
-            Revert(row);
+            Shell.ShowProblem(Say("problem.reopened", ("name", name)));
+            await RevertAsync(row);
+        }
+        catch (NoShortcutException)
+        {
+            Shell.ShowProblem(Say("problem.noShortcut", ("name", name)));
+            await RevertAsync(row);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            ShowProblem("לא הצלחתי לשמור את השינוי בקובץ ההגדרות. " + ex.Message);
-            Revert(row);
+            Log.Write($"{fix.Id}: השינוי נכשל", ex);
+            Shell.ShowProblem(Say("problem.save", ("reason", ex.Message)));
+            await RevertAsync(row);
         }
         finally
         {
@@ -219,17 +255,43 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Sets the switch to what the settings file says, without triggering a change.</summary>
-    private void Revert(FixRow row) => row.Show(_engine.GetState(row.Fix) == FixState.On);
+    private async Task RevertAsync(FixRow row)
+    {
+        var state = await Task.Run(() => ReadState(row.Fix));
+        _states[row.Fix.Id] = state;
+        row.Show(state == FixState.On);
+    }
 
-    private void RefreshStates()
+    private FixState ReadState(Fix fix)
+    {
+        try { return _engine.GetState(fix); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return FixState.Off; }
+    }
+
+    private async void RefreshStates()
     {
         if (_busy) return;
-        foreach (var row in _rows) Revert(row);
+        var turn = ++_refresh;
+        var fixes = _tiles.Where(t => t.Installed).SelectMany(t => _fixes[t.App.Id]).ToList();
+        var states = await Task.Run(() => fixes.ToDictionary(f => f.Id, ReadState));
+        // A change by the user, or a newer refresh, knows better than this one.
+        if (_busy || turn != _refresh) return;
+        _states = states;
+        foreach (var row in _rows)
+        {
+            row.Show(states.GetValueOrDefault(row.Fix.Id) == FixState.On);
+            row.Toggle.IsEnabled = true;
+        }
+        ShowCounts();
+    }
+
+    private void ShowCounts()
+    {
         foreach (var tile in _tiles.Where(t => t.Installed))
         {
             var fixes = _fixes[tile.App.Id];
-            var on = fixes.Count(f => _engine.GetState(f) == FixState.On);
-            tile.Caption.Text = $"{on} מתוך {fixes.Count} פעילים";
+            var on = fixes.Count(f => _states.GetValueOrDefault(f.Id) == FixState.On);
+            tile.Caption.Text = Say("tile.active", ("on", on), ("all", fixes.Count));
         }
     }
 
@@ -251,37 +313,7 @@ public sealed partial class MainWindow : Window
         });
     }
 
-    private void ShowProblem(string message)
-    {
-        ProblemBar.Title = message;
-        ProblemBar.IsOpen = true;
-    }
-
-    private async Task<bool> Confirm(string title, string content, string action)
-    {
-        var dialog = new ContentDialog
-        {
-            XamlRoot = Root.XamlRoot,
-            FlowDirection = FlowDirection.RightToLeft,
-            Title = title,
-            Content = content,
-            PrimaryButtonText = action,
-            CloseButtonText = "ביטול",
-            DefaultButton = ContentDialogButton.Close,
-            RequestedTheme = Root.ActualTheme
-        };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
-    }
-
     private void Back_Click(object sender, RoutedEventArgs args) { if (!_busy) ShowHome(); }
-
-    private void Refresh_Click(object sender, RoutedEventArgs args) => RefreshStates();
-
-    private async void Github_Click(object sender, RoutedEventArgs args) =>
-        await global::Windows.System.Launcher.LaunchUriAsync(new Uri("https://github.com/talmidhon"));
-
-    private async void Mitmachim_Click(object sender, RoutedEventArgs args) =>
-        await global::Windows.System.Launcher.LaunchUriAsync(new Uri("https://mitmachim.top/user/%D7%AA%D7%9C%D7%9E%D7%99%D7%93%D7%94%D7%95%D7%9F"));
 
     /// <summary>A block on the home screen: the program's icon, its name, and how many of its fixes are on.</summary>
     private sealed class Tile
@@ -306,8 +338,7 @@ public sealed partial class MainWindow : Window
             icon.Children.Add(_picture);
             Caption = new TextBlock
             {
-                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                Style = (Style)Application.Current.Resources["SecondaryCaptionStyle"],
                 HorizontalAlignment = HorizontalAlignment.Center
             };
             var content = new StackPanel { Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -317,7 +348,7 @@ public sealed partial class MainWindow : Window
             Button = new Button { Width = 190, Height = 150, Padding = new Thickness(12), CornerRadius = new CornerRadius(8), Content = content };
             AutomationProperties.SetName(Button, app.Name);
             if (installed) return;
-            Caption.Text = "לא מותקנת";
+            Caption.Text = Say("tile.missing");
             Button.IsEnabled = false;
         }
 
@@ -347,13 +378,21 @@ public sealed partial class MainWindow : Window
             _ring = new ProgressRing { Width = 20, Height = 20, MinWidth = 20, MinHeight = 20, IsActive = false, Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Center };
 
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            text.Children.Add(new TextBlock { Text = fix.Title, Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"] });
+            text.Children.Add(new TextBlock { Text = fix.Title, Style = (Style)Application.Current.Resources["RowTitleStyle"] });
             text.Children.Add(new TextBlock
             {
                 Text = fix.Description,
-                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                TextReadingOrder = TextReadingOrder.UseFlowDirection, // A text that opens with "VLC" still reads from the right.
+                Style = (Style)Application.Current.Resources["SecondaryCaptionStyle"],
                 TextWrapping = TextWrapping.Wrap
+            });
+            if (fix.Warning.Length > 0) text.Children.Add(new TextBlock
+            {
+                Text = fix.Warning,
+                TextReadingOrder = TextReadingOrder.UseFlowDirection,
+                Style = (Style)Application.Current.Resources["CautionCaptionStyle"],
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 0)
             });
 
             var control = new Grid { MinWidth = 96, VerticalAlignment = VerticalAlignment.Center };

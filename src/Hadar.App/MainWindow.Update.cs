@@ -1,118 +1,78 @@
 using Hadar.Core;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
 
 namespace Hadar.App;
 
-// Self update: a quiet banner when a newer version exists, and a replacement of the program folder after verification.
+// What the shared window needs to know about Hadar: settings, refresh, update and report.
 public sealed partial class MainWindow
 {
-    private static readonly Version AppVersion = typeof(MainWindow).Assembly.GetName().Version!;
-    private readonly CancellationTokenSource _lifetime = new();
-    private UpdateService? _updates;
-    private string? _whatsNew;
-    private bool _updating;
+    private static readonly string? PortableRoot = PortableUpdate.Root();
+    private static readonly string DataFolder = AppSettings.Folder(PortableRoot);
+    internal static readonly LogFile Log = new(Path.Combine(DataFolder, "hadar.log"), AppIdentity.App, PortableRoot ?? AppContext.BaseDirectory);
+    private readonly UpdateService _updates = new(CreateClient(), AppIdentity.App, Log.Write);
+    private readonly PortableUpdate _replacement = new(AppIdentity.App, Log.Write);
+    private AppSettings _settings = AppSettings.Load(DataFolder);
 
-    private async Task StartUpdatesAsync()
+    private static HttpClient CreateClient()
     {
-        var command = Environment.GetCommandLineArgs();
-        var root = UpdateService.PortableRoot();
-        try
-        {
-            if (root is not null) await HandleStartupAsync(command, root);
-            _updates = new UpdateService(new HttpClient { Timeout = Timeout.InfiniteTimeSpan }, root, AppVersion);
-            _updates.Http.DefaultRequestHeaders.UserAgent.ParseAdd("Hadar/" + AppVersion);
-            // A development run has nowhere to install an update, so it asks only when a test feed is set.
-            if (root is null && Environment.GetEnvironmentVariable("HADAR_FEED") is null) return;
-            var release = await _updates.CheckAsync(_lifetime.Token);
-            if (release is null || _lifetime.IsCancellationRequested) return;
-            var offer = release.For(AppVersion);
-            AppCard.Severity = offer.Critical ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
-            AppCard.Title = string.IsNullOrWhiteSpace(offer.Title) ? "יש גרסה חדשה" : offer.Title;
-            AppCard.Message = string.IsNullOrWhiteSpace(offer.Message) ? "גרסה " + offer.Version.TrimStart('v') : offer.Message;
-            _whatsNew = offer.WhatsNew;
-            WhatsNewButton.Visibility = string.IsNullOrWhiteSpace(_whatsNew) ? Visibility.Collapsed : Visibility.Visible;
-            AppCard.IsOpen = true;
-        }
-        catch (Exception) when (!_lifetime.IsCancellationRequested) { /* a failed check never disturbs the program */ }
+        var http = new HttpClient(new NetTrace(Log, new HttpClientHandler())) { Timeout = Timeout.InfiniteTimeSpan };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Hadar/" + AppIdentity.App.Version);
+        return http;
     }
 
-    // What the new copy does right after an update, and the leftovers of the old one.
-    private async Task HandleStartupAsync(string[] command, string root)
+    LogFile IShellHost.Log => Log;
+    MenuChoices IShellHost.Choices => new(_settings.AutoUpdate, _settings.Beta, _settings.DebugUntil, _settings.AutoTried);
+    bool IShellHost.Busy => _busy;
+    bool IShellHost.CanInstall => PortableRoot is not null;
+
+    bool IShellHost.Save(MenuChoices choices)
     {
-        var ack = Array.IndexOf(command, "--update-ack");
-        if (ack >= 0 && ack + 1 < command.Length)
+        var settings = _settings with { AutoUpdate = choices.AutoUpdate, Beta = choices.Beta, DebugUntil = choices.DebugUntil, AutoTried = choices.AutoTried };
+        try { settings.Save(DataFolder); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Tells the helper that the new version really opened, so it does not roll back.
-            var path = Path.GetFullPath(command[ack + 1]);
-            var allowed = Path.Combine(root, ".updates") + Path.DirectorySeparatorChar;
-            if (path.StartsWith(allowed, StringComparison.OrdinalIgnoreCase) && Path.GetFileName(path).StartsWith("started-"))
-            {
-                await File.WriteAllTextAsync(path + ".tmp", "UI loaded");
-                File.Move(path + ".tmp", path, true);
-            }
+            Log.Write("שמירת ההגדרות נכשלה", ex);
+            Shell.ShowProblem(Say("problem.save", ("reason", ex.Message)));
+            return false;
         }
-        var download = Array.IndexOf(command, "--delete-download");
-        if (download >= 0 && download + 2 < command.Length && int.TryParse(command[download + 2], out var extractor))
+        var trials = settings.Beta != _settings.Beta;
+        _settings = settings;
+        if (trials)
         {
-            try { await DownloadFile.RemoveAsync(command[download + 1], root, extractor, _lifetime.Token); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException) { }
+            if (_current is not null) ShowHome();
+            BuildHome();
         }
-        var error = Path.Combine(root, ".updates", "update-error.log");
-        if (File.Exists(error))
-        {
-            ProblemBar.Message = "העדכון לא הושלם. נסה שוב.";
-            ProblemBar.IsOpen = true;
-            try { File.Move(error, Path.ChangeExtension(error, ".previous.log"), true); } catch (IOException) { }
-            return;
-        }
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                // Right after an update the helper may still need the previous version.
-                if (ack >= 0) await Task.Delay(TimeSpan.FromSeconds(15), _lifetime.Token);
-                FolderPackage.CleanUpdates(root);
-                PortableAppUpdate.CleanHelpers();
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException) { }
-        });
+        return true;
     }
 
-    private async void WhatsNew_Click(object sender, RoutedEventArgs args)
+    Task IShellHost.RefreshAsync()
     {
-        var dialog = new ContentDialog
-        {
-            XamlRoot = Root.XamlRoot, FlowDirection = FlowDirection.RightToLeft, Title = "מה חדש",
-            Content = new ScrollViewer { Content = new TextBlock { Text = _whatsNew, TextWrapping = TextWrapping.Wrap } },
-            CloseButtonText = "סגור", RequestedTheme = Root.ActualTheme
-        };
-        await dialog.ShowAsync();
+        RefreshStates();
+        return Shell.CheckUpdateAsync();
     }
 
-    private async void AppUpdate_Click(object sender, RoutedEventArgs args)
+    async Task<AppRelease?> IShellHost.FindUpdateAsync(CancellationToken token)
     {
-        if (_updates is null || _updating) return;
-        _updating = true;
-        AppUpdateButton.IsEnabled = false;
-        AppProgress.Visibility = Visibility.Visible;
-        try
-        {
-            var progress = new Progress<TransferProgress>(p => { AppProgress.IsIndeterminate = p.Total is null; AppProgress.Value = p.Percent; });
-            await _updates.UpdateAsync(progress, _lifetime.Token);
-        }
-        catch (Exception) when (!_lifetime.IsCancellationRequested)
-        {
-            _updating = false;
-            AppProgress.Visibility = Visibility.Collapsed;
-            AppUpdateButton.IsEnabled = true;
-            AppCard.Severity = InfoBarSeverity.Error;
-            AppCard.Message = "ההורדה נכשלה. נסה שוב.";
-            return;
-        }
-        // The helper waits for this process to end, swaps the folder and opens the new version.
-        _lifetime.Cancel();
-        Close();
-        Application.Current.Exit();
+#if !DEBUG
+        // A development run has nowhere to install an update.
+        if (PortableRoot is null) return null;
+#endif
+        _updates.Beta = _settings.Beta;
+        return await _updates.CheckAsync(token);
     }
+
+    void IShellHost.OnUpdating(bool started)
+    {
+        _busy = started;
+        Tiles.IsHitTestVisible = Rows.IsHitTestVisible = !started;
+    }
+
+    Task IShellHost.InstallUpdateAsync(IProgress<double> progress, CancellationToken token) => _replacement.UpdateAsync(_updates, PortableRoot!, progress, token);
+
+    string IShellHost.CreateReport() => FaultReport.Create(DataFolder, AppIdentity.App, Log,
+    [
+        ("Portable", PortableRoot is not null), ("Programs", string.Join(", ", _tiles.Where(t => t.Installed).Select(t => t.App.Id))),
+        ("Active fixes", string.Join(", ", _states.Where(s => s.Value == FixState.On).Select(s => s.Key))),
+        ("Automatic update", _settings.AutoUpdate), ("Trial versions", _settings.Beta), ("Language", Texts.Current.Language),
+    ]);
 }

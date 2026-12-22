@@ -15,7 +15,9 @@ public class CatalogTests
             Assert.True(fix.IsSupported, fix.Id);
             Assert.NotEmpty(fix.App);
             Assert.NotEmpty(fix.Description);
-            Assert.All(fix.Actions, a => { Assert.NotEmpty(a.Value); Assert.NotEmpty(a.Default); });
+            Assert.NotNull(fix.Warning);
+            Assert.NotNull(fix.CloseApps);
+            Assert.All(fix.Actions.Where(a => a.Type == Fix.ConfigType), a => { Assert.NotEmpty(a.Value); Assert.NotEmpty(a.Default); });
         }
     }
 
@@ -52,6 +54,10 @@ public class CatalogTests
         Assert.NotNull(fix);
         Assert.False(fix!.IsSupported);
     }
+
+    [Fact]
+    public void Only_the_Photoshop_fix_is_for_testers() =>
+        Assert.Equal(["photoshop.no-splash"], FixCatalog.LoadEmbedded().Where(f => f.Testers).Select(f => f.Id));
 
     [Fact]
     public void Broken_json_is_ignored()

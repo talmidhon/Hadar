@@ -1,0 +1,17 @@
+{
+  "app.about": "תיקונים יהודיים לתוכנות נפוצות",
+  "app.name": "הדר",
+  "back": "חזרה",
+  "footer.version": "גרסה {version}",
+  "home.empty": "לא נמצאו תוכנות נתמכות במחשב",
+  "problem.close": "לא הצלחתי לסגור את {name}. סגור אותו ידנית ונסה שוב.",
+  "problem.noShortcut": "לא נמצא קיצור דרך של {name}. צור קיצור דרך בשולחן העבודה ונסה שוב.",
+  "problem.reopened": "\u200F{name} נפתח שוב. סגור אותו ונסה שוב.",
+  "problem.save": "לא הצלחתי לשמור את השינוי. {reason}",
+  "problem.shortcut": "לא הצלחתי לשנות את קיצור הדרך של {name}. נסה שוב.",
+  "running": "\u200F{name} פתוח",
+  "running.close": "סגור והמשך",
+  "running.detail": "כדי לשנות את ההגדרה צריך לסגור את {name}. לסגור אותו עכשיו?",
+  "tile.active": "{on} מתוך {all} פעילים",
+  "tile.missing": "לא מותקנת"
+}

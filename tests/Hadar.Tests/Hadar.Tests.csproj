@@ -12,4 +12,8 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
     <ProjectReference Include="..\..\src\Hadar.Core\Hadar.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Using Include="Talmidhon.Kit" />
+    <Using Include="Talmidhon.Kit.Texts" Static="true" />
+  </ItemGroup>
 </Project>

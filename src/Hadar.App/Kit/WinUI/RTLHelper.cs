@@ -1,10 +1,11 @@
+#nullable enable
+using System;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 
-namespace Hadar.App;
+namespace Talmidhon.Kit;
 
-// Same as Acer's helper: WS_EX_LAYOUTRTL mirrors the native caption (icon and title
-// on the right, buttons on the left); FlowDirection handles the XAML content.
+// WS_EX_LAYOUTRTL הופך את שורת הכותרת של Windows (אייקון ושם מימין, כפתורים משמאל), ו-FlowDirection את התוכן.
 internal static class RTLHelper
 {
     private const int ExStyle = -20;
